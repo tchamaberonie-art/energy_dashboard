@@ -2,94 +2,101 @@ import streamlit as st
 from web3 import Web3
 import json
 
-st.title("🔋 Decentralized Energy Marketplace")
+# ------------------------------
+# Config
+# ------------------------------
+GANACHE_URL = "http://127.0.0.1:7545"
+CONTRACT_ADDRESS = "0xCdc86aa7E79845C87Ee2FD5b3B7535Bb0c65BeCd"  # your contract
+ABI_FILE = "EnergyMarketplace_abi.json"
+ENERGY_FILE = "exported_energy_data.json"
 
-# ------------------------
-# Connect to Ganache
-# ------------------------
-ganache_url = "http://127.0.0.1:7545"
-web3 = Web3(Web3.HTTPProvider(ganache_url))
+# Accounts (Ganache)
+PROSUMER = "0xd1C664f02bc4be3929855576c8De1128AE265A96"
+CONSUMER = "0x9a1c0BCa76F5E6E801704500Cb1a1994a61647BF"
+CONSUMER_PRIVATE_KEY = "0x49fcaea2eead2cee2ac078f750016f5cc336e3457e89d5cb490671e7e2035acf"  # get from Ganache key icon
 
+# ------------------------------
+# Setup
+# ------------------------------
+web3 = Web3(Web3.HTTPProvider(GANACHE_URL))
 if not web3.is_connected():
-    st.error("❌ Cannot connect to Ganache!")
+    st.error("❌ Web3 not connected to Ganache!")
     st.stop()
 
-# ------------------------
-# Load ABI and Contract
-# ------------------------
-with open("EnergyMarketplace_abi.json") as f:
+with open(ABI_FILE) as f:
     abi = json.load(f)
 
-contract_address = st.text_input("🔗 Enter Contract Address:", "0xYourContractAddressHere")
+contract = web3.eth.contract(address=CONTRACT_ADDRESS, abi=abi)
 
-if contract_address:
-    try:
-        contract = web3.eth.contract(address=contract_address, abi=abi)
-    except:
-        st.error("⚠️ Invalid contract address or ABI.")
-        st.stop()
-
-# ------------------------
-# Load Energy Data
-# ------------------------
-with open("exported_energy_data.json") as f:
+# ------------------------------
+# Load exported energy
+# ------------------------------
+with open(ENERGY_FILE) as f:
     energy_data = json.load(f)
 
-exported_mwh = energy_data.get("export_mwh", 0)
-tokens_available = int(exported_mwh * 1000)  # 1 token = 1 kWh
+export_mwh = energy_data.get("export_mwh", 0)
+available_tokens = int(export_mwh * 1000)  # 1 token = 1 kWh
 
-st.success(f"🌞 Available Energy to Sell: `{exported_mwh} MWh` = `{tokens_available} tokens`")
+# ------------------------------
+# UI
+# ------------------------------
+st.title("🔋 Decentralized Energy Marketplace")
 
-# ------------------------
-# Choose Accounts
-# ------------------------
-accounts = web3.eth.accounts
-prosumer = st.selectbox("🔌 Prosumer (Seller)", accounts)
-consumer = st.selectbox("💡 Consumer (Buyer)", accounts[::-1])
+st.text_input("🔗 Enter Contract Address:", CONTRACT_ADDRESS)
 
-# ------------------------
-# Set Energy Price (ZAR per token)
-# ------------------------
-price_per_token = st.number_input("💸 Set Price (ZAR / token)", value=2.25, step=0.01)
+st.write(f"🌞 **Available Energy to Sell:** {export_mwh:.2f} MWh = {available_tokens} tokens")
 
-# ------------------------
-# Buy Energy
-# ------------------------
-tokens_to_buy = st.slider("⚡ Tokens to Buy", min_value=100, max_value=tokens_available, step=100)
+st.subheader("🔌 Prosumer (Seller)")
+st.write(PROSUMER)
 
-if st.button("🛒 Buy Energy"):
+st.subheader("💡 Consumer (Buyer)")
+st.write(CONSUMER)
+
+price = st.number_input("💸 Set Price (ZAR / token)", value=1.71, step=0.01)
+
+tokens_to_buy = st.number_input("⚡ Tokens to Buy", min_value=1, step=1)
+
+# Display balances
+try:
+    seller_balance = contract.functions.energyBalance(PROSUMER).call()
+    buyer_balance = contract.functions.energyBalance(CONSUMER).call()
+except Exception as e:
+    seller_balance, buyer_balance = 0, 0
+    st.error(f"⚠️ Could not fetch balances: {e}")
+
+st.write(f"📊 Prosumer Token Balance: {seller_balance}")
+st.write(f"📈 Consumer Token Balance: {buyer_balance}")
+
+# ------------------------------
+# Transaction Button
+# ------------------------------
+if st.button("⚡ Execute Transaction"):
     try:
-        # Estimate gas
-        txn = contract.functions.buyEnergy(prosumer, tokens_to_buy).build_transaction({
-            'from': consumer,
-            'nonce': web3.eth.get_transaction_count(consumer),
+        # Build transaction
+        txn = contract.functions.buyEnergy(PROSUMER, tokens_to_buy).build_transaction({
+            'from': CONSUMER,
+            'nonce': web3.eth.get_transaction_count(CONSUMER),
             'gas': 2000000,
             'gasPrice': web3.to_wei('20', 'gwei')
         })
 
-        # Since Ganache is local, we can sign with a private key
-        # You can load keys securely instead of hardcoding
-        private_key = st.text_input("🔑 Enter Private Key of Consumer", type="password")
+        # Sign and send
+        signed = web3.eth.account.sign_transaction(txn, private_key=CONSUMER_PRIVATE_KEY)
+        tx_hash = web3.eth.send_raw_transaction(signed.raw_transaction)
+        receipt = web3.eth.wait_for_transaction_receipt(tx_hash)
 
-        if private_key:
-            signed_txn = web3.eth.account.sign_transaction(txn, private_key=private_key)
-            tx_hash = web3.eth.send_raw_transaction(signed_txn.raw_transaction)
-            receipt = web3.eth.wait_for_transaction_receipt(tx_hash)
-            st.success(f"✅ Transaction Successful! Hash: {tx_hash.hex()}")
-        else:
-            st.warning("Please enter your private key to sign the transaction.")
+        st.success(f"✅ Transaction confirmed in block {receipt.blockNumber}")
+        st.write(f"🔗 TX Hash: {tx_hash.hex()}")
+
+        # Refresh balances
+        seller_balance = contract.functions.energyBalance(PROSUMER).call()
+        buyer_balance = contract.functions.energyBalance(CONSUMER).call()
+        st.write(f"📊 Updated Prosumer Balance: {seller_balance}")
+        st.write(f"📈 Updated Consumer Balance: {buyer_balance}")
+
+        # Payment in ZAR
+        cost = tokens_to_buy * price
+        st.write(f"💰 Consumer paid: {cost:.2f} ZAR")
 
     except Exception as e:
-        st.error(f"❌ Error: {str(e)}")
-
-# ------------------------
-# Display Balances
-# ------------------------
-if contract_address:
-    try:
-        balance_prosumer = contract.functions.energyBalance(prosumer).call()
-        balance_consumer = contract.functions.energyBalance(consumer).call()
-        st.info(f"📊 Prosumer Token Balance: `{balance_prosumer}`")
-        st.info(f"📈 Consumer Token Balance: `{balance_consumer}`")
-    except:
-        st.warning("⚠️ Could not retrieve balances. Make sure the contract is correct.")
+        st.error(f"❌ Transaction failed: {e}")
